@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="hy">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PDF → PNG</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 28px 16px 48px;
+      color: #e5e7eb;
+      background: linear-gradient(#080c14e6, #02060cf2), url("logo_bg.png") center / cover fixed, #0b1220;
+      font: 16px/1.6 system-ui, sans-serif;
+    }
+
+    main {
+      width: min(100%, 680px);
+      margin: auto;
+    }
+
+    h1 {
+      margin: 24px 0 12px;
+      color: #99f6e4;
+      font-size: clamp(36px, 8vw, 56px);
+      line-height: 1.15;
+    }
+
+    a {
+      color: #99f6e4;
+    }
+
+    .panel {
+      padding: clamp(16px, 4vw, 28px);
+      border: 1px solid #334155;
+      border-radius: 18px;
+      background: #0f172a;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 6px;
+      font-weight: 600;
+    }
+
+    input {
+      max-width: 100%;
+      padding: 9px;
+      border: 1px solid #64748b;
+      border-radius: 8px;
+      color: inherit;
+      background: #020617;
+      font: inherit;
+    }
+
+    input[type="number"] {
+      width: 8rem;
+    }
+
+    form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 12px;
+      margin-top: 18px;
+    }
+
+    button,
+    #download {
+      display: inline-block;
+      padding: 9px 16px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      color: #062923;
+      background: #99f6e4;
+      font: inherit;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    #status {
+      margin: 14px 0 0;
+    }
+
+    #result img {
+      display: block;
+      max-width: 100%;
+      max-height: 70vh;
+      margin: 18px auto 0;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="../index.html">← Գլխավոր էջ</a>
+    <h1>PDF → PNG</h1>
+    <p>Ընտրեք PDF ֆայլը և էջը, որը ցանկանում եք ներբեռնել որպես նկար։</p>
+
+    <section class="panel">
+      <label for="pdf">PDF ֆայլ</label>
+      <input id="pdf" type="file" accept=".pdf,application/pdf">
+      <form id="page-form" hidden>
+        <div>
+          <label for="page">Էջ <span id="total"></span></label>
+          <input id="page" type="number" min="1" step="1" value="1" required>
+        </div>
+        <button type="submit">Ցուցադրել էջը</button>
+      </form>
+
+      <p id="status" role="status"></p>
+      <div id="result" hidden>
+        <a id="download" download>Ներբեռնել PNG</a>
+        <img id="preview" alt="">
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    const pdfjsBase = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/";
+    const fileInput = document.querySelector("#pdf");
+    const pageForm = document.querySelector("#page-form");
+    const pageInput = document.querySelector("#page");
+    const pageTotal = document.querySelector("#total");
+    const renderButton = pageForm.querySelector("button");
+    const status = document.querySelector("#status");
+    const result = document.querySelector("#result");
+    const download = document.querySelector("#download");
+    const preview = document.querySelector("#preview");
+
+    let pdfDocument;
+    let pdfName;
+    let imageUrl;
+
+    function setBusy(busy) {
+      fileInput.disabled = busy;
+      pageInput.disabled = busy;
+      renderButton.disabled = busy;
+    }
+
+    function clearResult() {
+      result.hidden = true;
+      preview.removeAttribute("src");
+      download.removeAttribute("href");
+      status.textContent = "";
+      if (imageUrl) {
+        URL.revokeObjectURL(imageUrl);
+        imageUrl = undefined;
+      }
+    }
+
+    async function renderPage(pageNumber) {
+      clearResult();
+      status.textContent = "Էջը մշակվում է…";
+
+      try {
+        const page = await pdfDocument.getPage(pageNumber);
+        const size = page.getViewport({ scale: 1 });
+        const scale = Math.min(
+          2,
+          4096 / Math.max(size.width, size.height),
+          Math.sqrt(12_000_000 / (size.width * size.height))
+        );
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.ceil(viewport.width));
+        canvas.height = Math.max(1, Math.ceil(viewport.height));
+
+        await page.render({
+          canvasContext: canvas.getContext("2d"),
+          viewport,
+          background: "#fff"
+        }).promise;
+
+        const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+        canvas.width = 0;
+        canvas.height = 0;
+        if (!png) {
+          throw new Error("PNG encoding failed");
+        }
+
+        imageUrl = URL.createObjectURL(png);
+        preview.src = imageUrl;
+        preview.alt = `PDF-ի էջ ${pageNumber}`;
+        download.href = imageUrl;
+        download.download = `${pdfName}-page-${pageNumber}.png`;
+        result.hidden = false;
+        status.textContent = "";
+      } catch {
+        status.textContent = "Չհաջողվեց էջը վերածել PNG նկարի։";
+      }
+    }
+
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files[0];
+      if (!file) {
+        return;
+      }
+
+      clearResult();
+      pageForm.hidden = true;
+      setBusy(true);
+      status.textContent = "PDF ֆայլը բացվում է…";
+
+      let loadingTask;
+      try {
+        if (pdfDocument) {
+          await pdfDocument.destroy();
+          pdfDocument = undefined;
+        }
+
+        const pdfjs = await import(`${pdfjsBase}build/pdf.min.mjs`);
+        pdfjs.GlobalWorkerOptions.workerSrc = `${pdfjsBase}build/pdf.worker.min.mjs`;
+        loadingTask = pdfjs.getDocument({
+          data: new Uint8Array(await file.arrayBuffer()),
+          cMapUrl: `${pdfjsBase}cmaps/`,
+          cMapPacked: true,
+          standardFontDataUrl: `${pdfjsBase}standard_fonts/`,
+          isEvalSupported: false
+        });
+        pdfDocument = await loadingTask.promise;
+        pdfName = file.name.replace(/\.pdf$/i, "") || "document";
+        pageInput.max = pdfDocument.numPages;
+        pageInput.value = 1;
+        pageTotal.textContent = `(1–${pdfDocument.numPages})`;
+        pageForm.hidden = false;
+        await renderPage(1);
+      } catch (error) {
+        if (loadingTask) {
+          await loadingTask.destroy().catch(() => {});
+        }
+        fileInput.value = "";
+        status.textContent = error.name === "PasswordException"
+          ? "Այս PDF ֆայլը պաշտպանված է գաղտնաբառով։"
+          : "Չհաջողվեց բացել PDF ֆայլը։";
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    pageInput.addEventListener("input", clearResult);
+
+    pageForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      setBusy(true);
+      try {
+        await renderPage(pageInput.valueAsNumber);
+      } finally {
+        setBusy(false);
+      }
+    });
+  </script>
+</body>
+</html>
